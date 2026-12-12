@@ -338,8 +338,128 @@ async function seedFirestoreIfEmpty() {
   // Auto-seeding disabled to ensure only user-created data is displayed
 }
 
+function readJsonArray<T = any>(key: string): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function collectAcceptedContractIds(): Set<string> {
+  const ids = new Set<string>(readJsonArray<string>('global_accepted_contract_ids'));
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('accepted_contracts_')) {
+        readJsonArray<string>(key).forEach((id) => {
+          if (id) ids.add(id);
+        });
+      }
+    }
+  } catch {}
+  return ids;
+}
+
+function getLocalContracts(): Contract[] {
+  const byId = new Map<string, Contract>();
+  const acceptedIds = collectAcceptedContractIds();
+
+  const addList = (list: any[]) => {
+    list.forEach((item) => {
+      if (!item || !item.id) return;
+      const normalized = sanitizeContract({
+        ...item,
+        ...(acceptedIds.has(item.id) && item.status === 'pending'
+          ? { status: 'active' as const, progress: item.progress || 'planting' }
+          : {}),
+      } as Contract);
+      const existing = byId.get(normalized.id);
+      byId.set(normalized.id, existing ? sanitizeContract({ ...existing, ...normalized }) : normalized);
+    });
+  };
+
+  // Lowest priority first so cached/updated records override initial pending entries
+  addList(readJsonArray('custom_pending_contracts'));
+
+  try {
+    const buyerKeys: string[] = [];
+    const cachedKeys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key) continue;
+      if (key.startsWith('buyer_contracts_')) buyerKeys.push(key);
+      else if (key.startsWith('cached_contracts_')) cachedKeys.push(key);
+    }
+    buyerKeys.forEach((k) => addList(readJsonArray(k)));
+    cachedKeys.forEach((k) => addList(readJsonArray(k)));
+  } catch {}
+
+  return Array.from(byId.values());
+}
+
+function mergeContracts(firestoreContracts: Contract[], localContracts: Contract[]): Contract[] {
+  const byId = new Map<string, Contract>();
+  localContracts.forEach((c) => {
+    if (c && c.id) byId.set(c.id, sanitizeContract(c));
+  });
+
+  firestoreContracts.forEach((fc) => {
+    if (!fc || !fc.id) return;
+    const remote = sanitizeContract(fc);
+    const local = byId.get(remote.id);
+    if (!local) {
+      byId.set(remote.id, remote);
+      return;
+    }
+    // Preserve local active/completed/rejected state if Firestore still has 'pending' (e.g., failed write)
+    if (remote.status === 'pending' && local.status !== 'pending') {
+      byId.set(remote.id, sanitizeContract({ ...remote, ...local }));
+    } else {
+      byId.set(remote.id, sanitizeContract({ ...local, ...remote }));
+    }
+  });
+
+  return Array.from(byId.values());
+}
+
+function upsertContractInStorageList(key: string, contract: Contract) {
+  const list = readJsonArray<any>(key);
+  const idx = list.findIndex((item) => item && item.id === contract.id);
+  const updated = idx >= 0
+    ? list.map((item, i) => (i === idx ? sanitizeContract({ ...item, ...contract }) : item))
+    : [sanitizeContract(contract), ...list];
+  localStorage.setItem(key, JSON.stringify(updated));
+}
+
+function updateMatchingContractsInStorage(id: string, updateData: Partial<Contract>) {
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && (key.startsWith('cached_contracts_') || key.startsWith('buyer_contracts_') || key === 'custom_pending_contracts')) {
+        const list = readJsonArray<any>(key);
+        let changed = false;
+        const updatedList = list.map((item) => {
+          if (item && item.id === id) {
+            changed = true;
+            return sanitizeContract({ ...item, ...updateData } as Contract);
+          }
+          return item;
+        });
+        if (changed) {
+          localStorage.setItem(key, JSON.stringify(updatedList));
+        }
+      }
+    }
+  } catch {}
+}
+
 export const contractService = {
   getContracts: async (status?: string): Promise<Contract[]> => {
+    const localContracts = getLocalContracts();
     try {
       const ordersRef = collection(db, 'orders');
       let q = query(ordersRef);
@@ -351,14 +471,16 @@ export const contractService = {
       snapshot.forEach((docSnap) => {
         firestoreContracts.push(sanitizeContract(docSnap.data() as Contract));
       });
-      return firestoreContracts;
+      const merged = mergeContracts(firestoreContracts, localContracts);
+      return status ? merged.filter((c) => c.status === status) : merged;
     } catch (e) {
-      console.warn('Firestore getDocs failed:', e);
-      return [];
+      console.warn('Firestore getDocs failed, using local contracts fallback:', e);
+      return status ? localContracts.filter((c) => c.status === status) : localContracts;
     }
   },
 
   getMarketplace: async (): Promise<Contract[]> => {
+    const localPending = getLocalContracts().filter((c) => c.status === 'pending' && !c.farmerId && !c.farmerName);
     try {
       const ordersRef = collection(db, 'orders');
       const q = query(ordersRef, where('status', '==', 'pending'));
@@ -367,10 +489,12 @@ export const contractService = {
       snapshot.forEach((docSnap) => {
         list.push(sanitizeContract(docSnap.data() as Contract));
       });
-      return list;
+      return mergeContracts(list, localPending).filter(
+        (c) => c.status === 'pending' && !c.farmerId && !c.farmerName
+      );
     } catch (e) {
-      console.warn('Firestore getMarketplace failed:', e);
-      return [];
+      console.warn('Firestore getMarketplace failed, using local fallback:', e);
+      return localPending;
     }
   },
 
@@ -386,21 +510,10 @@ export const contractService = {
     }
 
     const userId = localStorage.getItem('mock_user_id') || 'unknown';
-    const acceptedIds: string[] = JSON.parse(localStorage.getItem(`accepted_contracts_${userId}`) || '[]');
-    const cachedContracts: any[] = JSON.parse(localStorage.getItem(`cached_contracts_${userId}`) || '[]');
+    const acceptedIds: string[] = readJsonArray(`accepted_contracts_${userId}`);
+    const cachedContracts: any[] = readJsonArray(`cached_contracts_${userId}`);
 
-    let contract: Contract | null = null;
-
-    if (!contract) {
-      const customPending = JSON.parse(localStorage.getItem('custom_pending_contracts') || '[]');
-      const matchPending = customPending.find((c: any) => c && c.id === id);
-      if (matchPending) contract = sanitizeContract(matchPending);
-    }
-
-    if (!contract) {
-      const matchCached = cachedContracts.find((c: any) => c && c.id === id);
-      if (matchCached) contract = sanitizeContract(matchCached);
-    }
+    let contract: Contract | null = getLocalContracts().find((c) => c.id === id) || null;
 
     if (!contract) {
       throw new Error('Contract details not found');
@@ -412,7 +525,7 @@ export const contractService = {
     if (isAccepted || cachedItem) {
       return {
         ...contract,
-        status: cachedItem?.status || 'active',
+        status: cachedItem?.status || contract.status || 'active',
         progress: cachedItem?.progress || contract.progress || 'planting',
       };
     }
@@ -437,7 +550,17 @@ export const contractService = {
       console.warn('Firestore setDoc failed for order creation:', e);
     }
 
-    // 2. Best effort API call
+    // 2. Persist locally so orders remain visible if Firestore denies permission
+    try {
+      if (cleanContract.buyerId) {
+        upsertContractInStorageList(`buyer_contracts_${cleanContract.buyerId}`, cleanContract);
+      }
+      if (cleanContract.status === 'pending') {
+        upsertContractInStorageList('custom_pending_contracts', cleanContract);
+      }
+    } catch (e) {}
+
+    // 3. Best effort API call
     try {
       await apiClient.post<Contract>('/contracts', cleanContract);
     } catch (e) {}
@@ -466,18 +589,26 @@ export const contractService = {
       console.warn('Firestore acceptContract failed:', e);
     }
 
-    // 2. Remove from custom_pending_contracts in localStorage
+    // 2. Update local storage lists before removing from pending so full details are preserved
+    const baseContract = getLocalContracts().find((c) => c.id === id);
+    updateMatchingContractsInStorage(id, updateData);
+
+    // 3. Remove from custom_pending_contracts in localStorage
     try {
-      const pending: Contract[] = JSON.parse(localStorage.getItem('custom_pending_contracts') || '[]');
+      const pending: Contract[] = readJsonArray('custom_pending_contracts');
       const updatedPending = pending.filter((c: any) => c && c.id !== id);
       localStorage.setItem('custom_pending_contracts', JSON.stringify(updatedPending));
     } catch (e) {}
 
-    // 3. Add to global_accepted_contract_ids
+    // 4. Add to global_accepted_contract_ids, accepted_contracts_${userId}, and cached_contracts_${userId}
     try {
-      const globalAccepted: string[] = JSON.parse(localStorage.getItem('global_accepted_contract_ids') || '[]');
+      const globalAccepted: string[] = readJsonArray('global_accepted_contract_ids');
       if (!globalAccepted.includes(id)) {
         localStorage.setItem('global_accepted_contract_ids', JSON.stringify([...globalAccepted, id]));
+      }
+      const userAccepted: string[] = readJsonArray(`accepted_contracts_${userId}`);
+      if (!userAccepted.includes(id)) {
+        localStorage.setItem(`accepted_contracts_${userId}`, JSON.stringify([...userAccepted, id]));
       }
     } catch (e) {}
 
@@ -485,12 +616,18 @@ export const contractService = {
       await apiClient.post<Contract>(`/contracts/${id}/accept`, {});
     } catch (e) {}
 
-    const existing = await contractService.getContractById(id).catch(() => null);
-    return sanitizeContract({
+    const existing = baseContract || (await contractService.getContractById(id).catch(() => null));
+    const mergedAccepted = sanitizeContract({
       ...(existing || {}),
       id,
       ...updateData,
     } as Contract);
+
+    try {
+      upsertContractInStorageList(`cached_contracts_${userId}`, mergedAccepted);
+    } catch (e) {}
+
+    return mergedAccepted;
   },
 
   rejectContract: async (id: string): Promise<Contract> => {
@@ -506,6 +643,12 @@ export const contractService = {
     } catch (e) {
       console.warn('Firestore rejectContract failed:', e);
     }
+
+    updateMatchingContractsInStorage(id, updateData);
+    try {
+      const pending = readJsonArray<any>('custom_pending_contracts').filter((c) => c && c.id !== id);
+      localStorage.setItem('custom_pending_contracts', JSON.stringify(pending));
+    } catch (e) {}
 
     try {
       await apiClient.post<Contract>(`/contracts/${id}/reject`, {});
@@ -536,21 +679,7 @@ export const contractService = {
     }
 
     // Update local storage cached_contracts_* and buyer_contracts_*
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && (key.startsWith('cached_contracts_') || key.startsWith('buyer_contracts_') || key === 'custom_pending_contracts')) {
-          const list = JSON.parse(localStorage.getItem(key) || '[]');
-          const updatedList = list.map((item: any) => {
-            if (item && item.id === id) {
-              return { ...item, ...updateData };
-            }
-            return item;
-          });
-          localStorage.setItem(key, JSON.stringify(updatedList));
-        }
-      }
-    } catch (e) {}
+    updateMatchingContractsInStorage(id, updateData);
 
     try {
       await apiClient.put<Contract>(`/contracts/${id}/progress`, { progress });
@@ -581,7 +710,7 @@ export const contractService = {
     } catch (e) {}
 
     // Cleanup local storage lists
-    const keysToCheck = ['custom_pending_contracts', 'farmer_listings'];
+    const keysToCheck = ['custom_pending_contracts', 'farmer_listings', 'global_accepted_contract_ids'];
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (key && (key.startsWith('buyer_contracts_') || key.startsWith('cached_contracts_') || key.startsWith('accepted_contracts_'))) {
@@ -597,7 +726,7 @@ export const contractService = {
           if (Array.isArray(list)) {
             const originalLength = list.length;
             let updatedList;
-            if (key.startsWith('accepted_contracts_')) {
+            if (key.startsWith('accepted_contracts_') || key === 'global_accepted_contract_ids') {
               updatedList = list.filter((item) => item !== id);
             } else {
               updatedList = list.filter((c) => c && c.id !== id);
@@ -623,14 +752,16 @@ export const contractService = {
           snapshot.forEach((docSnap) => {
             firestoreContracts.push(sanitizeContract(docSnap.data() as Contract));
           });
-          onUpdate(firestoreContracts);
+          onUpdate(mergeContracts(firestoreContracts, getLocalContracts()));
         },
         (error) => {
           console.warn('Firestore onSnapshot listener notice:', error);
+          onUpdate(getLocalContracts());
         }
       );
     } catch (e) {
       console.warn('Firestore subscription unavailable:', e);
+      onUpdate(getLocalContracts());
       return () => {};
     }
   },
@@ -671,6 +802,7 @@ export const contractService = {
   },
 
   subscribeMessages: (userId: string, onUpdate: (messages: any[]) => void) => {
+    const getLocalMessages = () => readJsonArray(`messages_${userId}`);
     try {
       const msgsRef = collection(db, 'messages');
       return onSnapshot(
@@ -683,14 +815,16 @@ export const contractService = {
               userMsgs.push(data);
             }
           });
-          onUpdate(userMsgs);
+          onUpdate(userMsgs.length > 0 ? userMsgs : getLocalMessages());
         },
         (error) => {
           console.warn('Firestore message listener notice:', error);
+          onUpdate(getLocalMessages());
         }
       );
     } catch (e) {
       console.warn('Firestore message subscription unavailable:', e);
+      onUpdate(getLocalMessages());
       return () => {};
     }
   },
