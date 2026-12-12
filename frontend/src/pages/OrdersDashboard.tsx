@@ -3,6 +3,7 @@ import { Clock, CheckCircle, XCircle, FileText, Loader2, Trash2, Database, Spark
 import { useNavigate } from 'react-router-dom';
 import { contractService, Contract, sanitizeContract } from '../api/services';
 import { useAuth } from '../context/AuthContext';
+import { PartnerFeedbackSummary } from '../components/PartnerFeedbackSummary';
 
 export function OrdersDashboard() {
   const { user } = useAuth();
@@ -203,6 +204,7 @@ export function OrdersDashboard() {
                   <th className="py-4 px-6">Product / Details</th>
                   <th className="py-4 px-6">Quantity</th>
                   <th className="py-4 px-6">Total Price</th>
+                  <th className="py-4 px-6">Partner Rating</th>
                   <th className="py-4 px-6">Current Status</th>
                   <th className="py-4 px-6 text-right">Actions</th>
                 </tr>
@@ -223,6 +225,14 @@ export function OrdersDashboard() {
                       </td>
                       <td className="py-4 px-6 font-medium">{contract.quantity}</td>
                       <td className="py-4 px-6 font-bold text-gray-900">{contract.totalPrice?.replace(/\$/g, '₹')}</td>
+                      <td className="py-4 px-6">
+                        <PartnerFeedbackSummary
+                          partnerName={userRole === 'buyer' ? (contract.buyerName || user?.name || 'Buyer') : (contract.farmerName || 'Farmer')}
+                          partnerRole={userRole === 'buyer' ? 'buyer' : 'farmer'}
+                          category={contract.category}
+                          compact={true}
+                        />
+                      </td>
                       <td className="py-4 px-6">
                         <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold capitalize shadow-sm ${
                           isCompleted

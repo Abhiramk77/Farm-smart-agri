@@ -42,6 +42,7 @@ export interface Contract {
   progress?: 'planting' | 'growing' | 'harvesting' | 'ready' | 'delivered';
   createdAt: string;
   farmerId?: string;
+  farmerName?: string;
 }
 
 function formatRupeeString(val?: string): string {
@@ -70,6 +71,37 @@ function saveProfileToLocal(user: User) {
   if (user.city) localStorage.setItem('mock_user_city', user.city);
 }
 
+function buildFallbackUser(
+  firebaseUser: { uid: string; displayName: string | null; email: string | null },
+  overrides?: {
+    email?: string;
+    role?: User['role'];
+    category?: string | null;
+    mobile?: string;
+    state?: string;
+    city?: string;
+  }
+): User {
+  const role = overrides?.role || (localStorage.getItem('mock_role') as User['role']) || 'farmer';
+  const resolvedEmail = firebaseUser.email || overrides?.email || localStorage.getItem('mock_user_email') || '';
+  return {
+    id: firebaseUser.uid,
+    name:
+      firebaseUser.displayName ||
+      localStorage.getItem('mock_user_name') ||
+      (resolvedEmail ? resolvedEmail.split('@')[0] : 'User'),
+    email: resolvedEmail,
+    role,
+    category:
+      role === 'farmer'
+        ? ((overrides?.category || localStorage.getItem('mock_category') || 'agriculture') as User['category'])
+        : null,
+    mobile: overrides?.mobile || localStorage.getItem('mock_user_mobile') || '',
+    state: overrides?.state || localStorage.getItem('mock_user_state') || '',
+    city: overrides?.city || localStorage.getItem('mock_user_city') || '',
+  };
+}
+
 // ─── Helper: map Firebase auth error codes to user-friendly messages ─────
 function mapFirebaseError(code: string): string {
   switch (code) {
@@ -89,6 +121,8 @@ function mapFirebaseError(code: string): string {
       return 'Network error. Please check your internet connection.';
     case 'auth/user-disabled':
       return 'This account has been disabled. Please contact support.';
+    case 'permission-denied':
+      return 'Database permission denied. Please check Firestore security rules.';
     default:
       return `Authentication failed. (${code}). Please try again.`;
   }
@@ -118,15 +152,17 @@ export const authService = {
       throw new Error('Email and password are required.');
     }
 
+    let firebaseUserCreated = false;
     try {
       // 1. Create the Firebase Auth account
       const credential = await createUserWithEmailAndPassword(auth, email, password);
+      firebaseUserCreated = true;
       const firebaseUser = credential.user;
 
       // 2. Set display name on Firebase Auth profile
       await updateProfile(firebaseUser, { displayName: data.name || '' });
 
-      // 3. Store extended user profile in Firestore
+      // 3. Store extended user profile in Firestore (best-effort so Firestore rule errors do not block Auth signup)
       const userProfile = {
         id: firebaseUser.uid,
         name: data.name || '',
@@ -138,10 +174,11 @@ export const authService = {
         city: data.city || '',
         createdAt: new Date().toISOString(),
       };
-      await setDoc(doc(db, 'users', firebaseUser.uid), userProfile);
-
-      // 4. CRITICAL: Sign out immediately — registration must NOT auto-login!
-      await signOut(auth);
+      try {
+        await setDoc(doc(db, 'users', firebaseUser.uid), userProfile);
+      } catch (firestoreError) {
+        console.warn('Firestore profile creation skipped:', firestoreError);
+      }
 
       return {
         success: true,
@@ -151,6 +188,11 @@ export const authService = {
     } catch (error: any) {
       const code = error?.code || '';
       throw new Error(mapFirebaseError(code));
+    } finally {
+      // 4. CRITICAL: Sign out immediately — registration must NOT auto-login!
+      if (firebaseUserCreated) {
+        await signOut(auth).catch((e) => console.warn('Post-signup signOut error:', e));
+      }
     }
   },
 
@@ -170,49 +212,51 @@ export const authService = {
       const firebaseUser = credential.user;
       const token = await firebaseUser.getIdToken();
 
-      // 2. Fetch extended profile from Firestore
-      let userProfile: User;
-      const profileDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
+      // 2. Fetch extended profile from Firestore (fall back to Auth/form data if Firestore denies permission)
+      let userProfile: User = buildFallbackUser(firebaseUser, {
+        email,
+        role,
+        category: data.category,
+        mobile: data.mobile,
+        state: data.state,
+        city: data.city,
+      });
 
-      if (profileDoc.exists()) {
-        const profileData = profileDoc.data();
-        userProfile = {
-          id: firebaseUser.uid,
-          name: profileData.name || firebaseUser.displayName || '',
-          email: profileData.email || firebaseUser.email || '',
-          role: data.role || profileData.role || 'farmer',
-          category: role === 'farmer'
-            ? (data.category || profileData.category || 'agriculture')
-            : null,
-          mobile: profileData.mobile || '',
-          state: profileData.state || '',
-          city: profileData.city || '',
-        };
+      try {
+        const profileDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
 
-        // Update role/category in Firestore if changed during login
-        if (data.role && data.role !== profileData.role) {
+        if (profileDoc.exists()) {
+          const profileData = profileDoc.data();
+          userProfile = {
+            id: firebaseUser.uid,
+            name: profileData.name || firebaseUser.displayName || '',
+            email: profileData.email || firebaseUser.email || '',
+            role: data.role || profileData.role || 'farmer',
+            category: role === 'farmer'
+              ? (data.category || profileData.category || 'agriculture')
+              : null,
+            mobile: profileData.mobile || '',
+            state: profileData.state || '',
+            city: profileData.city || '',
+          };
+
+          // Update role/category in Firestore if changed during login
+          if (data.role && data.role !== profileData.role) {
+            await setDoc(doc(db, 'users', firebaseUser.uid), {
+              ...profileData,
+              role: data.role,
+              category: role === 'farmer' ? (data.category || profileData.category) : null,
+            }, { merge: true });
+          }
+        } else {
+          // Profile doc doesn't exist yet — create one
           await setDoc(doc(db, 'users', firebaseUser.uid), {
-            ...profileData,
-            role: data.role,
-            category: role === 'farmer' ? (data.category || profileData.category) : null,
-          }, { merge: true });
+            ...userProfile,
+            createdAt: new Date().toISOString(),
+          });
         }
-      } else {
-        // Profile doc doesn't exist yet — create one
-        userProfile = {
-          id: firebaseUser.uid,
-          name: firebaseUser.displayName || email.split('@')[0],
-          email: firebaseUser.email || email,
-          role: role,
-          category: role === 'farmer' ? (data.category || 'agriculture') : null,
-          mobile: data.mobile || '',
-          state: data.state || '',
-          city: data.city || '',
-        };
-        await setDoc(doc(db, 'users', firebaseUser.uid), {
-          ...userProfile,
-          createdAt: new Date().toISOString(),
-        });
+      } catch (firestoreError) {
+        console.warn('Firestore profile sync skipped during login:', firestoreError);
       }
 
       // 3. Persist to localStorage for quick access by rest of app
@@ -255,20 +299,25 @@ export const authService = {
   getProfile: async (): Promise<User> => {
     const firebaseUser = auth.currentUser;
     if (firebaseUser) {
-      const profileDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
-      if (profileDoc.exists()) {
-        const data = profileDoc.data();
-        return {
-          id: firebaseUser.uid,
-          name: data.name || firebaseUser.displayName || 'User',
-          role: (data.role as any) || 'farmer',
-          category: (data.category as any) || null,
-          email: data.email || firebaseUser.email || '',
-          mobile: data.mobile || '',
-          state: data.state || '',
-          city: data.city || '',
-        };
+      try {
+        const profileDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
+        if (profileDoc.exists()) {
+          const data = profileDoc.data();
+          return {
+            id: firebaseUser.uid,
+            name: data.name || firebaseUser.displayName || 'User',
+            role: (data.role as any) || 'farmer',
+            category: (data.category as any) || null,
+            email: data.email || firebaseUser.email || '',
+            mobile: data.mobile || '',
+            state: data.state || '',
+            city: data.city || '',
+          };
+        }
+      } catch (firestoreError) {
+        console.warn('Firestore getProfile fallback to auth/local profile:', firestoreError);
       }
+      return buildFallbackUser(firebaseUser);
     }
     // Fallback to localStorage
     const userId = localStorage.getItem('mock_user_id') || '';
@@ -417,6 +466,21 @@ export const contractService = {
       console.warn('Firestore acceptContract failed:', e);
     }
 
+    // 2. Remove from custom_pending_contracts in localStorage
+    try {
+      const pending: Contract[] = JSON.parse(localStorage.getItem('custom_pending_contracts') || '[]');
+      const updatedPending = pending.filter((c: any) => c && c.id !== id);
+      localStorage.setItem('custom_pending_contracts', JSON.stringify(updatedPending));
+    } catch (e) {}
+
+    // 3. Add to global_accepted_contract_ids
+    try {
+      const globalAccepted: string[] = JSON.parse(localStorage.getItem('global_accepted_contract_ids') || '[]');
+      if (!globalAccepted.includes(id)) {
+        localStorage.setItem('global_accepted_contract_ids', JSON.stringify([...globalAccepted, id]));
+      }
+    } catch (e) {}
+
     try {
       await apiClient.post<Contract>(`/contracts/${id}/accept`, {});
     } catch (e) {}
@@ -470,6 +534,23 @@ export const contractService = {
     } catch (e) {
       console.warn('Firestore updateProgress failed:', e);
     }
+
+    // Update local storage cached_contracts_* and buyer_contracts_*
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && (key.startsWith('cached_contracts_') || key.startsWith('buyer_contracts_') || key === 'custom_pending_contracts')) {
+          const list = JSON.parse(localStorage.getItem(key) || '[]');
+          const updatedList = list.map((item: any) => {
+            if (item && item.id === id) {
+              return { ...item, ...updateData };
+            }
+            return item;
+          });
+          localStorage.setItem(key, JSON.stringify(updatedList));
+        }
+      }
+    } catch (e) {}
 
     try {
       await apiClient.put<Contract>(`/contracts/${id}/progress`, { progress });

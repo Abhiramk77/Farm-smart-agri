@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { contractService, Contract, sanitizeContract } from '../../api/services';
 import { useAuth } from '../../context/AuthContext';
+import { PartnerFeedbackSummary } from '../../components/PartnerFeedbackSummary';
 
 export function BuyerDashboard() {
   const { user } = useAuth();
@@ -192,6 +193,7 @@ export function BuyerDashboard() {
                   <th className="py-4 px-6">Quantity</th>
                   <th className="py-4 px-6">Total Price</th>
                   <th className="py-4 px-6">Timeline</th>
+                  <th className="py-4 px-6">Buyer Rating</th>
                   <th className="py-4 px-6">Status</th>
                   <th className="py-4 px-6 text-right">Actions</th>
                 </tr>
@@ -220,6 +222,14 @@ export function BuyerDashboard() {
                       {contract.totalPrice?.replace(/\$/g, '₹')}
                     </td>
                     <td className="py-4 px-6">{contract.timeline}</td>
+                    <td className="py-4 px-6">
+                      <PartnerFeedbackSummary
+                        partnerName={contract.buyerName || user?.name || 'Enterprise Buyer'}
+                        partnerRole="buyer"
+                        category={contract.category}
+                        compact={true}
+                      />
+                    </td>
                     <td className="py-4 px-6">
                       <span
                         className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium capitalize ${

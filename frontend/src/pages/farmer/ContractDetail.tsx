@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { contractService, Contract, sanitizeContract } from '../../api/services';
 import { LocationMap } from '../../components/LocationMap';
+import { PartnerFeedbackSummary } from '../../components/PartnerFeedbackSummary';
 
 export function FarmerContractDetail() {
   const { id } = useParams();
@@ -26,9 +27,10 @@ export function FarmerContractDetail() {
     if (!contract) return;
     setIsSubmitting(true);
     try {
-      const accepted = await contractService.acceptContract(contract.id);
+      const userId = localStorage.getItem('mock_user_id') || 'farmer_1';
+      const userName = localStorage.getItem('mock_user_name') || 'Farmer';
 
-      const userId = localStorage.getItem('mock_user_id') || 'unknown';
+      const accepted = await contractService.acceptContract(contract.id, userId, userName);
 
       // Save the contract ID to the accepted list
       const idsKey = `accepted_contracts_${userId}`;
@@ -42,6 +44,17 @@ export function FarmerContractDetail() {
         );
       }
 
+      // Track in global_accepted_contract_ids
+      const globalAccepted: string[] = JSON.parse(localStorage.getItem('global_accepted_contract_ids') || '[]');
+      if (!globalAccepted.includes(contract.id)) {
+        localStorage.setItem('global_accepted_contract_ids', JSON.stringify([...globalAccepted, contract.id]));
+      }
+
+      // Remove from custom_pending_contracts
+      const pending: any[] = JSON.parse(localStorage.getItem('custom_pending_contracts') || '[]');
+      const remainingPending = pending.filter((c: any) => c && c.id !== contract.id);
+      localStorage.setItem('custom_pending_contracts', JSON.stringify(remainingPending));
+
       // ✅ Also cache the full contract object so earnings show after re-login
       const cacheKey = `cached_contracts_${userId}`;
       const cachedContracts: any[] = JSON.parse(
@@ -52,6 +65,8 @@ export function FarmerContractDetail() {
         const activeContract = sanitizeContract({
           ...contract,
           ...accepted,
+          farmerId: userId,
+          farmerName: userName,
           status: 'active',
           progress: 'planting',
         });
@@ -265,6 +280,15 @@ export function FarmerContractDetail() {
                   Buyer
                 </div>
               </div>
+            </div>
+
+            {/* Buyer Ratings & Reviews before accepting contract */}
+            <div className="mb-4">
+              <PartnerFeedbackSummary
+                partnerName={contract.buyerName}
+                partnerRole="buyer"
+                category={contract.category}
+              />
             </div>
 
             <div className="space-y-3">

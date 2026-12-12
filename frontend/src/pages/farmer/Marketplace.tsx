@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { MapPin, Clock, Star, Loader2, Wheat, Milk, Fish, Bird } from 'lucide-react';
 import { contractService, Contract, sanitizeContract } from '../../api/services';
+import { PartnerFeedbackSummary } from '../../components/PartnerFeedbackSummary';
 
 const CATEGORY_META: Record<string, { label: string; color: string; icon: React.ReactNode }> = {
   agriculture: { label: 'Agriculture', color: 'bg-green-100 text-green-800',  icon: <Wheat size={14} /> },
@@ -26,12 +27,32 @@ export function FarmerMarketplace() {
     const loadMarketplace = (firestoreData: Contract[]) => {
       const sanitized = (firestoreData || []).map(sanitizeContract);
       const customPending = JSON.parse(localStorage.getItem('custom_pending_contracts') || '[]').map(sanitizeContract);
+      const globalAcceptedIds: string[] = JSON.parse(localStorage.getItem('global_accepted_contract_ids') || '[]');
+
+      // Gather accepted IDs from all cached/accepted contract keys in localStorage
+      const allAcceptedIds = new Set<string>(globalAcceptedIds);
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key && (key.startsWith('accepted_contracts_') || key.startsWith('cached_contracts_'))) {
+            const list = JSON.parse(localStorage.getItem(key) || '[]');
+            list.forEach((item: any) => {
+              const id = typeof item === 'string' ? item : item?.id;
+              if (id) allAcceptedIds.add(id);
+            });
+          }
+        }
+      } catch (e) {}
 
       const seenKeys = new Set<string>();
       const combined: Contract[] = [];
 
       [...customPending, ...sanitized].forEach(c => {
-        if (c.status !== 'pending') return; // Only show pending marketplace contracts
+        // Exclude contract if status is active/completed/rejected OR if farmer is assigned OR if in allAcceptedIds
+        if (c.status !== 'pending') return;
+        if (c.farmerId || c.farmerName) return;
+        if (allAcceptedIds.has(c.id)) return;
+
         const sig = `${c.category}_${(c.product || '').toLowerCase()}_${c.quantity}_${c.price}`;
         if (!seenKeys.has(c.id) && !seenKeys.has(sig)) {
           seenKeys.add(c.id);
@@ -160,10 +181,13 @@ export function FarmerMarketplace() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 text-sm text-gray-600 mb-4">
-                  <Star size={14} className="fill-accent text-accent" />
-                  <span className="font-medium">{contract.buyerRating}</span>
-                  <span className="text-gray-400 ml-1">{contract.buyerName}</span>
+                <div className="mb-4">
+                  <PartnerFeedbackSummary
+                    partnerName={contract.buyerName}
+                    partnerRole="buyer"
+                    category={contract.category}
+                    compact={true}
+                  />
                 </div>
 
                 <div className="space-y-2 mb-5">

@@ -23,6 +23,8 @@ import { SellProduct } from './pages/farmer/SellProduct';
 import { OrdersDashboard } from './pages/OrdersDashboard';
 import { PaymentsDashboard } from './pages/PaymentsDashboard';
 
+import { FeedbackDashboard } from './pages/FeedbackDashboard';
+
 // Protected Route Wrapper
 function ProtectedRoute({
   children,
@@ -46,11 +48,35 @@ function ProtectedRoute({
   return <>{children}</>;
 }
 
+function RootRedirect() {
+  const { user, isLoading } = useAuth();
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-emerald-950 flex items-center justify-center">
+        <div className="animate-spin rounded-full h-10 w-10 border-4 border-emerald-500 border-t-transparent"></div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Landing />;
+  }
+
+  return (
+    <Navigate
+      to={user.role === 'buyer' ? '/buyer/dashboard' : '/farmer/dashboard'}
+      replace
+    />
+  );
+}
+
 function AppRoutes() {
   return (
     <Routes>
       {/* Public Routes - No Layout */}
-      <Route path="/" element={<Landing />} />
+      <Route path="/" element={<RootRedirect />} />
+      <Route path="/landing" element={<Landing />} />
       <Route path="/login" element={<Login />} />
       <Route path="/signup" element={<Signup />} />
 
@@ -67,6 +93,7 @@ function AppRoutes() {
                 <Route path="contracts" element={<BuyerDashboard />} />
                 <Route path="orders" element={<OrdersDashboard />} />
                 <Route path="payments" element={<PaymentsDashboard />} />
+                <Route path="feedback" element={<FeedbackDashboard />} />
               </Routes>
             </Layout>
           </ProtectedRoute>
@@ -86,6 +113,7 @@ function AppRoutes() {
                 <Route path="sell" element={<SellProduct />} />
                 <Route path="orders" element={<OrdersDashboard />} />
                 <Route path="payments" element={<PaymentsDashboard />} />
+                <Route path="feedback" element={<FeedbackDashboard />} />
               </Routes>
             </Layout>
           </ProtectedRoute>

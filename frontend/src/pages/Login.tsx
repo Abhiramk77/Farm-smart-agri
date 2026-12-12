@@ -373,13 +373,16 @@ export function Login() {
               </div>
             </form>
 
-            <div className="mt-6 text-center">
+            <div className="mt-6 pt-6 border-t border-gray-100 text-center space-y-3">
               <p className="text-xs sm:text-sm text-gray-600">
-                Don't have an account?{' '}
-                <Link to="/signup" className="font-semibold text-emerald-700 hover:text-emerald-800 hover:underline">
-                  Create Account
-                </Link>
+                Don't have an account?
               </p>
+              <Link
+                to="/signup"
+                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-2xl border-2 border-emerald-600 text-emerald-800 font-bold text-sm hover:bg-emerald-50 transition-all shadow-xs"
+              >
+                Create New Account
+              </Link>
             </div>
 
           </div>

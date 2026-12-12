@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { contractService, Contract, sanitizeContract } from '../../api/services';
 import { useAuth } from '../../context/AuthContext';
+import { PartnerFeedbackSummary } from '../../components/PartnerFeedbackSummary';
 
 interface AcceptedFarmerProfile {
   id: string;
@@ -261,6 +262,15 @@ export function FarmerDetailsDashboard() {
                       Fulfilling Contract: {farmer.acceptedProduct} ({farmer.acceptedPrice})
                     </p>
                     <p className="text-emerald-700">Timeline: {farmer.acceptedTimeline}</p>
+                  </div>
+
+                  {/* Partner Feedback & Review Ratings */}
+                  <div className="mb-4">
+                    <PartnerFeedbackSummary
+                      partnerName={farmer.name}
+                      partnerRole="farmer"
+                      category={farmer.category}
+                    />
                   </div>
 
                   {/* Contact & Login Info Box */}

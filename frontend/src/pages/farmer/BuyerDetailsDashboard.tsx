@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { contractService, Contract, sanitizeContract } from '../../api/services';
 import { useAuth } from '../../context/AuthContext';
+import { PartnerFeedbackSummary } from '../../components/PartnerFeedbackSummary';
 
 interface AcceptedBuyerProfile {
   id: string;
@@ -259,6 +260,14 @@ export function BuyerDetailsDashboard() {
                       Accepted Contract: {buyer.acceptedProduct} ({buyer.acceptedPrice})
                     </p>
                     <p className="text-emerald-700">Timeline: {buyer.acceptedTimeline}</p>
+                  </div>
+
+                  {/* Partner Feedback & Review Ratings */}
+                  <div className="mb-4">
+                    <PartnerFeedbackSummary
+                      partnerName={buyer.name}
+                      partnerRole="buyer"
+                    />
                   </div>
 
                   {/* Contact & Login Info Box */}

@@ -22,6 +22,7 @@ import {
   Users,
   Building2,
   UserCheck,
+  Star,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
@@ -82,6 +83,11 @@ export function Layout({ children }: { children: React.ReactNode }) {
       label: 'COD Payments',
       path: `${basePath}/payments`,
     },
+    {
+      icon: Star,
+      label: 'Feedback & Ratings',
+      path: `${basePath}/feedback`,
+    },
   ];
 
   const handleLogout = () => {
@@ -121,13 +127,6 @@ export function Layout({ children }: { children: React.ReactNode }) {
       {/* Top Navbar (Mobile & Desktop) */}
       <header className="bg-white border-b border-gray-200 fixed top-0 w-full z-30 h-16 flex items-center justify-between px-4 md:px-6">
         <div className="flex items-center gap-3">
-          <button
-            onClick={() => navigate(-1)}
-            className="p-1.5 md:p-2 -ml-1 md:-ml-2 text-gray-500 hover:bg-gray-100 hover:text-primary rounded-full transition-colors focus:outline-none"
-            title="Go Back"
-          >
-            <ArrowLeft size={20} />
-          </button>
           <div className="w-8 h-8 rounded-lg overflow-hidden flex items-center justify-center border border-primary/20 shadow-xs">
             <img src="farmer_buyer_logo.png" alt="FarmConnect Logo" className="w-full h-full object-cover" />
           </div>
